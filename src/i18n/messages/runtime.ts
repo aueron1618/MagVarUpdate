@@ -1,6 +1,10 @@
 import { defineMessages } from '@/i18n/messages/types';
 
 export const runtimeMessages = defineMessages({
+    'runtime.variableUpdate.editBaselineMissing': {
+        'zh-CN': '无法重算此楼：缺少编辑前的变量基线。请先重新初始化变量。',
+        en: 'Cannot replay this message: its pre-edit variable baseline is missing. Reinitialize variables first.',
+    },
     'runtime.common.mvuTitle': {
         'zh-CN': '[MVU]',
         en: '[MVU]',

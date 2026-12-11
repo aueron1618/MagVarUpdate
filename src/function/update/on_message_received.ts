@@ -1,6 +1,7 @@
 import { isExtraModelSupported } from '@/function/is_extra_model_supported';
 import { isFunctionCallingSupported } from '@/function/is_function_calling_supported';
 import { invokeExtraModelWithStrategy } from '@/function/update/invoke_extra_model';
+import { getMessageEditVersion } from '@/function/update/on_message_edited';
 import { getPiRequestFailureToastMessage } from '@/function/update/pi/error_localization';
 import { isPiMultiproviderEnabled } from '@/function/update/pi/feature_flag';
 import { handleVariablesInMessage } from '@/function/update_variables';
@@ -26,6 +27,7 @@ async function handleVariablesBeforeRender(
     signal?.addEventListener('abort', stop, { once: true });
     try {
         await handleVariablesInMessage(message_id, {
+            isCurrent: isCurrentMessage,
             refresh: async () => {
                 if (!isCurrentMessage()) return;
                 if (host_has_rendered) {
@@ -78,11 +80,13 @@ export async function onMessageReceived(
     const chat_id = SillyTavern.getCurrentChatId();
     const chat_message = SillyTavern.chat[message_id];
     const swipe_id = chat_message?.swipe_id;
+    const edit_version = chat_message ? getMessageEditVersion(chat_message) : 0;
     const isCurrentMessage = () =>
         !signal?.aborted &&
         SillyTavern.getCurrentChatId() === chat_id &&
         SillyTavern.chat[message_id] === chat_message &&
-        chat_message?.swipe_id === swipe_id;
+        chat_message?.swipe_id === swipe_id &&
+        (!chat_message || getMessageEditVersion(chat_message) === edit_version);
 
     const follows_ai_output = store.effective_settings.更新方式 === '随AI输出';
     if (
@@ -97,7 +101,7 @@ export async function onMessageReceived(
             if (follows_ai_output && !force) {
                 await handleVariablesBeforeRender(message_id, isCurrentMessage, signal);
             } else {
-                await handleVariablesInMessage(message_id);
+                await handleVariablesInMessage(message_id, { isCurrent: isCurrentMessage });
             }
         }
         return;
@@ -157,7 +161,7 @@ export async function onMessageReceived(
             );
         }
         if (isCurrentMessage()) {
-            await handleVariablesInMessage(message_id);
+            await handleVariablesInMessage(message_id, { isCurrent: isCurrentMessage });
         }
     }
 

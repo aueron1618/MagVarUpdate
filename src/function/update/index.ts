@@ -1,4 +1,5 @@
 import { onMessageReceived } from '@/function/update/on_message_received';
+import { markMessageEdited, onMessageEdited } from '@/function/update/on_message_edited';
 import { clearPiRequestControllers } from '@/function/update/pi/controller_registry';
 import { handleVariablesInMessage } from '@/function/update_variables';
 import { is_jest_environment } from '@/jest';
@@ -16,6 +17,27 @@ export function initResponse() {
         onMessageReceived(message_id, { signal: controller.signal });
     const throttled_receive = _.throttle(receive, 3000);
     const stop_list: Array<() => void> = [];
+    let edits = Promise.resolve();
+    stop_list.push(
+        controlledStoppableEventOn(tavern_events.MESSAGE_EDITED, message_id => {
+            markMessageEdited(message_id);
+            // Serialize edits so a later replay cannot read a half-written predecessor.
+            const chat_id = SillyTavern.getCurrentChatId();
+            const chat = SillyTavern.chat;
+            const task = edits.then(() => {
+                if (
+                    controller.signal.aborted ||
+                    !store.should_enable ||
+                    SillyTavern.getCurrentChatId() !== chat_id ||
+                    SillyTavern.chat !== chat
+                )
+                    return;
+                return onMessageEdited(message_id, controller.signal);
+            });
+            edits = task.catch(() => undefined);
+            return task;
+        })
+    );
     stop_list.push(
         controlledStoppableEventOn(tavern_events.MESSAGE_SENT, handleVariablesInMessage)
     );

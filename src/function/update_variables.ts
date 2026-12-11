@@ -1779,8 +1779,18 @@ export async function handleVariablesInMessage(
     message_id: number,
     {
         refresh = () => setChatMessages([{ message_id }], { refresh: 'affected' }),
-    }: { refresh?: () => void | Promise<void> } = {}
-) {
+        replay = false,
+        baseline,
+        journalBaseline,
+        isCurrent = () => true,
+    }: {
+        refresh?: () => void | Promise<void>;
+        replay?: boolean;
+        baseline?: MvuData;
+        journalBaseline?: MvuData;
+        isCurrent?: () => boolean;
+    } = {}
+): Promise<boolean | void> {
     const chat_message = getChatMessages(message_id).at(-1);
     if (!chat_message) {
         return;
@@ -1788,19 +1798,34 @@ export async function handleVariablesInMessage(
 
     const message_content = chat_message.message;
 
-    if (chat_message.role === 'assistant' && message_content.length < 5) {
+    if (
+        !isCurrent() ||
+        (!replay && chat_message.role === 'assistant' && message_content.length < 5)
+    ) {
         return;
     }
     //在重构后 getLastValidVariable 的语义改编为了 [0, message_id) 区间
     const request_message_id = message_id === 0 ? 1 : message_id;
-    const variables = getLastValidVariable(request_message_id);
+    const variables = baseline ? klona(baseline) : getLastValidVariable(request_message_id);
     const settings = useDataStore().effective_settings;
     if (!_.has(variables, 'stat_data')) {
         return;
     }
     const swipe_id = SillyTavern.chat[chat_message.message_id]?.swipe_id ?? 0;
+    // Store only MVU-owned fields: copying a previous log would grow the chat recursively.
+    const before = klona(
+        _.pick(journalBaseline ?? variables, [
+            'initialized_lorebooks',
+            'stat_data',
+            'schema',
+            'display_data',
+            'delta_data',
+        ])
+    ) as MvuData;
 
     await updateVariables(message_content, variables);
+    if (!isCurrent() || (replay && getChatMessages(message_id).at(-1)?.message !== message_content))
+        return;
     const latest_chat_message = getChatMessages(message_id).at(-1) ?? chat_message;
     if (latest_chat_message.role !== 'user') {
         // updateVariables() emits events and awaits their listeners. Re-read immediately before
@@ -1812,6 +1837,11 @@ export async function handleVariablesInMessage(
             message_content: latest_chat_message.message,
         };
         await eventEmit(variable_events.BEFORE_MESSAGE_UPDATE, context);
+        if (
+            !isCurrent() ||
+            (replay && getChatMessages(message_id).at(-1)?.message !== message_content)
+        )
+            return;
 
         // The listeners above were awaited, so another extension may have edited this message while
         // they ran, and setChatMessages replaces the whole text. When no listener changed the text it
@@ -1854,7 +1884,10 @@ export async function handleVariablesInMessage(
             });
         }
     }
+    if (!isCurrent()) return;
     const updater = (data: Record<string, any>) => {
+        if (!isCurrent()) return data;
+        data._mvu_edit_log = { version: 1, before };
         data.initialized_lorebooks = variables.initialized_lorebooks;
         data.stat_data = variables.stat_data;
         if (variables.schema !== undefined) {
@@ -1875,11 +1908,22 @@ export async function handleVariablesInMessage(
         return data;
     };
     if (settings.兼容性.更新到聊天变量) {
-        await updateVariablesWith(updater, { type: 'chat' });
+        await updateVariablesWith(
+            data => {
+                const log = data._mvu_edit_log;
+                updater(data);
+                if (log === undefined) _.unset(data, '_mvu_edit_log');
+                else data._mvu_edit_log = log;
+                return data;
+            },
+            { type: 'chat' }
+        );
     }
+    if (!isCurrent()) return;
     await updateVariablesWith(updater, { type: 'message', message_id: message_id });
 
     if (latest_chat_message.role !== 'user') {
         await refresh();
     }
+    return true;
 }
