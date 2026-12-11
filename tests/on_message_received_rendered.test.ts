@@ -3,6 +3,7 @@ import { isFunctionCallingSupported } from '@/function/is_function_calling_suppo
 import { initResponse } from '@/function/update';
 import { invokeExtraModelWithStrategy } from '@/function/update/invoke_extra_model';
 import { onMessageReceived } from '@/function/update/on_message_received';
+import { markMessageEdited } from '@/function/update/on_message_edited';
 import { handleVariablesInMessage } from '@/function/update_variables';
 import { useDataStore } from '@/store';
 import { nextTick } from 'vue';
@@ -101,7 +102,10 @@ describe('onMessageReceived 请求闭包中的临时渲染监听', () => {
                 [{ message_id: 2, message: MESSAGE_TEXT + '\n\n' + UPDATE_RESULT }],
                 { refresh: 'none' }
             );
-            expect(mockHandleVariables).toHaveBeenCalledWith(2);
+            expect(mockHandleVariables).toHaveBeenCalledWith(
+                2,
+                expect.objectContaining({ isCurrent: expect.any(Function) })
+            );
             await emitRendered();
             expect(mockInvoke).toHaveBeenCalledTimes(1);
         }
@@ -137,7 +141,10 @@ describe('onMessageReceived 请求闭包中的临时渲染监听', () => {
             ).toBe(false);
             pending.resolve(UPDATE_RESULT);
             await received;
-            expect(mockHandleVariables).toHaveBeenCalledWith(2);
+            expect(mockHandleVariables).toHaveBeenCalledWith(
+                2,
+                expect.objectContaining({ isCurrent: expect.any(Function) })
+            );
         }
     );
 
@@ -151,6 +158,20 @@ describe('onMessageReceived 请求闭包中的临时渲染监听', () => {
         await emitRendered();
         expect(setChatMessages).toHaveBeenCalledTimes(1);
     });
+
+    test.each([1, 2])(
+        'editing floor %s invalidates a later pending extra-model reply',
+        async edited => {
+            const pending = Promise.withResolvers<string | null>();
+            mockInvoke.mockReturnValueOnce(pending.promise);
+            await onMessageReceived(2);
+            markMessageEdited(edited);
+            pending.resolve(UPDATE_RESULT);
+            await emitRendered();
+            expect(setChatMessages).not.toHaveBeenCalled();
+            expect(mockHandleVariables).not.toHaveBeenCalled();
+        }
+    );
 
     test('请求早于渲染失败时不会产生未处理拒绝，渲染仍收到原异常', async () => {
         const error = new Error('early failure');
@@ -209,7 +230,7 @@ describe('onMessageReceived 请求闭包中的临时渲染监听', () => {
             [{ message_id: 3, message: '下一条回复的正文\n\n' + UPDATE_RESULT }],
             { refresh: 'none' }
         );
-        expect(mockHandleVariables.mock.calls).toEqual([[2], [3]]);
+        expect(mockHandleVariables.mock.calls.map(([id]) => id)).toEqual([2, 3]);
     });
 
     test('手动重试允许解析非末尾楼层', async () => {
@@ -219,7 +240,10 @@ describe('onMessageReceived 请求闭包中的临时渲染监听', () => {
             [{ message_id: 1, message: MESSAGE_TEXT + '\n\n' + UPDATE_RESULT }],
             { refresh: 'none' }
         );
-        expect(mockHandleVariables).toHaveBeenCalledWith(1);
+        expect(mockHandleVariables).toHaveBeenCalledWith(
+            1,
+            expect.objectContaining({ isCurrent: expect.any(Function) })
+        );
     });
 
     test.each(['编辑', '追加消息'] as const)(
@@ -242,7 +266,10 @@ describe('onMessageReceived 请求闭包中的临时渲染监听', () => {
                 { refresh: 'none' }
             );
             expect(SillyTavern.chat[2].mes).toBe(expected_content + '\n\n' + UPDATE_RESULT);
-            expect(mockHandleVariables).toHaveBeenCalledWith(2);
+            expect(mockHandleVariables).toHaveBeenCalledWith(
+                2,
+                expect.objectContaining({ isCurrent: expect.any(Function) })
+            );
             if (change === '追加消息') {
                 expect(SillyTavern.chat[3].mes).toBe('下一条回复的正文');
             }
@@ -304,7 +331,10 @@ describe('onMessageReceived 请求闭包中的临时渲染监听', () => {
         await emitRendered();
         expect(toastr.error).toHaveBeenCalledTimes(1);
         expect(setChatMessages).not.toHaveBeenCalled();
-        expect(mockHandleVariables).toHaveBeenCalledWith(2);
+        expect(mockHandleVariables).toHaveBeenCalledWith(
+            2,
+            expect.objectContaining({ isCurrent: expect.any(Function) })
+        );
     });
 
     test.each(['请求', '写回'] as const)('%s 异常传回宿主，监听不会残留', async phase => {
@@ -329,7 +359,7 @@ describe('onMessageReceived 请求闭包中的临时渲染监听', () => {
             await emitReceived(3);
             await emitRendered(3);
             expect(mockInvoke).toHaveBeenCalledTimes(2);
-            expect(mockHandleVariables.mock.calls).toEqual([[2], [3]]);
+            expect(mockHandleVariables.mock.calls.map(([id]) => id)).toEqual([2, 3]);
         } finally {
             stop();
         }

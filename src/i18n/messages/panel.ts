@@ -168,6 +168,15 @@ export const panelMessages = defineMessages({
         'zh-CN': '变量更新方式',
         en: 'Variable update method',
     },
+    'panel.update.replayAfterEdit': {
+        'zh-CN': '编辑消息后重算变量',
+        en: 'Recalculate variables after message edits',
+    },
+    'panel.update.replayAfterEditHelp': {
+        'zh-CN':
+            '默认开启。保存编辑后，按当前正文从该楼逐楼重算到末楼，不会请求额外模型。关闭后，编辑消息不再触发重算，新消息的变量更新不受影响。',
+        en: 'On by default. Saving an edit recalculates variables from that message through the end of the chat using the current text, without requesting an extra model. Disabling this stops edits from triggering recalculation but does not affect variable updates for new messages.',
+    },
     'panel.update.autoInsertPlaceholder': {
         'zh-CN': '自动插入状态栏占位符',
         en: 'Automatically insert the status-bar placeholder',

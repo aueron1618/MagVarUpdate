@@ -10,6 +10,11 @@
         <template #content>
             <Method />
 
+            <Checkbox v-model="store.settings.编辑消息后重算变量">
+                <span>{{ t('panel.update.replayAfterEdit') }}</span>
+                <HelpIcon :help="t('panel.update.replayAfterEditHelp')" />
+            </Checkbox>
+
             <Checkbox v-model="store.settings.自动插入状态栏占位符">
                 <span>{{ t('panel.update.autoInsertPlaceholder') }}</span>
                 <HelpIcon :help="t('panel.update.autoInsertPlaceholderHelp')" />

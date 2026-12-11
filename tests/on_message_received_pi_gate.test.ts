@@ -68,7 +68,10 @@ describe('onMessageReceived Pi source gate', () => {
 
         expect(mockIsExtraModelSupported).not.toHaveBeenCalled();
         expect(mockInvokeExtraModelWithStrategy).not.toHaveBeenCalled();
-        expect(mockHandleVariablesInMessage).toHaveBeenCalledWith(1);
+        expect(mockHandleVariablesInMessage).toHaveBeenCalledWith(
+            1,
+            expect.objectContaining({ isCurrent: expect.any(Function) })
+        );
     });
 
     test.each(['与插头相同', '自定义'] as const)(
@@ -79,7 +82,10 @@ describe('onMessageReceived Pi source gate', () => {
             await onMessageReceived(1);
 
             expect(mockInvokeExtraModelWithStrategy).not.toHaveBeenCalled();
-            expect(mockHandleVariablesInMessage).toHaveBeenCalledWith(1);
+            expect(mockHandleVariablesInMessage).toHaveBeenCalledWith(
+                1,
+                expect.objectContaining({ isCurrent: expect.any(Function) })
+            );
         }
     );
 
@@ -280,6 +286,9 @@ describe('onMessageReceived Pi source gate', () => {
 
         expect((globalThis as any).toastr.error).not.toHaveBeenCalled();
         expect((globalThis as any).setChatMessages).not.toHaveBeenCalled();
-        expect(mockHandleVariablesInMessage).toHaveBeenCalledWith(1);
+        expect(mockHandleVariablesInMessage).toHaveBeenCalledWith(
+            1,
+            expect.objectContaining({ isCurrent: expect.any(Function) })
+        );
     });
 });

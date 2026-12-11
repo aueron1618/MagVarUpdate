@@ -15,18 +15,21 @@ describe('settings unknown field passthrough', () => {
         (globalThis as any).SillyTavern.extensionSettings = {};
     });
 
-    test('defaults automatic placeholders to on and persists toggles across reloads', async () => {
-        const store = useDataStore();
-        expect(store.settings.自动插入状态栏占位符).toBe(true);
-        for (const enabled of [false, true]) {
-            store.settings.自动插入状态栏占位符 = enabled;
-            await nextTick();
-            expect(SillyTavern.extensionSettings.mvu_settings.自动插入状态栏占位符).toBe(enabled);
-            store._reload_settings();
-            expect(store.settings.自动插入状态栏占位符).toBe(enabled);
-            expect(store.effective_settings.自动插入状态栏占位符).toBe(enabled);
+    test.each(['自动插入状态栏占位符', '编辑消息后重算变量'] as const)(
+        'defaults %s to on and persists toggles across reloads',
+        async key => {
+            const store = useDataStore();
+            expect(store.settings[key]).toBe(true);
+            for (const enabled of [false, true]) {
+                store.settings[key] = enabled;
+                await nextTick();
+                expect(SillyTavern.extensionSettings.mvu_settings[key]).toBe(enabled);
+                store._reload_settings();
+                expect(store.settings[key]).toBe(enabled);
+                expect(store.effective_settings[key]).toBe(enabled);
+            }
         }
-    });
+    );
 
     test.each([
         [undefined, true],

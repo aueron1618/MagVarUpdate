@@ -152,6 +152,15 @@ export async function initCheck() {
                             klona(variables)
                         );
 
+                        const before = klona(
+                            _.pick(current_data, [
+                                'initialized_lorebooks',
+                                'stat_data',
+                                'schema',
+                                'display_data',
+                                'delta_data',
+                            ])
+                        );
                         const matched_init = swipe.matchAll(
                             /<(initvar)>(?:\s*```.*)?([\s\S]*?)(?:```\s*)?<\/\1>/gim
                         );
@@ -189,6 +198,7 @@ export async function initCheck() {
                         // 此处调用的是新版 updateVariables，它将支持更多命令
                         // 不再需要手动调用 substitudeMacros，updateVariables 会处理
                         await updateVariables(swipe, current_data);
+                        current_data._mvu_edit_log = { version: 1, before };
                         console.log(tr('runtime.initvar.initializationCompletedLog'));
                         return current_data;
                     })

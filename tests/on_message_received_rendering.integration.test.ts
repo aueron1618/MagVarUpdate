@@ -13,6 +13,10 @@ import { nextTick } from 'vue';
 jest.mock('@/function/update/invoke_extra_model', () => ({
     invokeExtraModelWithStrategy: jest.fn(),
 }));
+jest.mock('@/function/initvar/variable_init', () => ({
+    ...jest.requireActual('@/function/initvar/variable_init'),
+    loadInitVarData: jest.fn().mockResolvedValue(false),
+}));
 // 必须覆盖生产监听路径，不能让 Jest 专用的无节流路径掩盖延迟执行问题。
 jest.mock('@/jest', () => ({ is_jest_environment: false }));
 
@@ -69,7 +73,7 @@ beforeEach(async () => {
                   {
                       message_id,
                       name: message.name,
-                      role: 'assistant',
+                      role: message.is_user ? 'user' : 'assistant',
                       message: message.mes,
                   } as ChatMessage,
               ]
@@ -93,6 +97,12 @@ beforeEach(async () => {
             }
         ),
         updateVariablesWith: jest.fn(async (updater, options) => {
+            if (options.type === 'chat') {
+                SillyTavern.chatMetadata.variables = updater(
+                    SillyTavern.chatMetadata.variables ?? {}
+                );
+                return;
+            }
             const message = SillyTavern.chat[options.message_id];
             message.variables![message.swipe_id ?? 0] = updater(
                 message.variables![message.swipe_id ?? 0]
@@ -126,6 +136,288 @@ beforeEach(async () => {
 
 afterEach(() => {
     document.body.innerHTML = '';
+});
+
+describe('editing replays the current message history', () => {
+    const add = (amount: number) => `<UpdateVariable>_.add("health", ${amount});</UpdateVariable>`;
+    const health = (id: number) =>
+        _.get(SillyTavern.chat[id], [
+            'variables',
+            SillyTavern.chat[id].swipe_id ?? 0,
+            'stat_data',
+            'health',
+        ]);
+
+    async function prepare() {
+        SillyTavern.chat[1].mes = add(-10);
+        SillyTavern.chat.push(makeMessage(add(-20)));
+        await handleVariablesInMessage(1);
+        await handleVariablesInMessage(2);
+        expect(health(2)).toBe(70);
+    }
+
+    test('rolls back edited increments and replays every later floor without an API request', async () => {
+        await prepare();
+        const stop = initResponse();
+        try {
+            SillyTavern.chat[1].mes = add(-5);
+            await eventEmit(tavern_events.MESSAGE_EDITED, 1);
+            expect(health(1)).toBe(95);
+            expect(health(2)).toBe(75);
+            expect(
+                _.get(SillyTavern.chat[1], 'variables.0._mvu_edit_log.before.stat_data.health')
+            ).toBe(100);
+            expect(
+                _.get(SillyTavern.chat[2], 'variables.0._mvu_edit_log.before.stat_data.health')
+            ).toBe(95);
+            expect(
+                _.get(SillyTavern.chat[2], 'variables.0._mvu_edit_log.before._mvu_edit_log')
+            ).toBeUndefined();
+            await eventEmit(tavern_events.MESSAGE_EDITED, 1);
+            expect(health(2)).toBe(75);
+        } finally {
+            stop();
+        }
+    });
+
+    test('the edit replay switch takes effect without affecting new messages', async () => {
+        await prepare();
+        const store = useDataStore();
+        const stop = initResponse();
+        try {
+            store.settings.编辑消息后重算变量 = false;
+            jest.mocked(setChatMessages).mockClear();
+            SillyTavern.chat[1].mes = add(-5);
+            await eventEmit(tavern_events.MESSAGE_EDITED, 1);
+            expect(health(1)).toBe(90);
+            expect(health(2)).toBe(70);
+            expect(setChatMessages).not.toHaveBeenCalled();
+
+            SillyTavern.chat.push(makeMessage(add(-2)));
+            await eventEmit(tavern_events.MESSAGE_RECEIVED, 3, 'normal');
+            expect(health(3)).toBe(68);
+
+            store.settings.编辑消息后重算变量 = true;
+            SillyTavern.chat[1].mes = add(-4);
+            await eventEmit(tavern_events.MESSAGE_EDITED, 1);
+            expect(health(1)).toBe(96);
+            expect(health(2)).toBe(76);
+            expect(health(3)).toBe(74);
+        } finally {
+            stop();
+        }
+    });
+
+    test.each(['', '无更新正文'])(
+        'removing all updates resets the edited floor and later state: %s',
+        async text => {
+            await prepare();
+            const stop = initResponse();
+            try {
+                SillyTavern.chat[1].mes = text;
+                await eventEmit(tavern_events.MESSAGE_EDITED, 1);
+                expect(health(1)).toBe(100);
+                expect(health(2)).toBe(80);
+            } finally {
+                stop();
+            }
+        }
+    );
+
+    test('user edits propagate through later assistant messages', async () => {
+        await prepare();
+        const stop = initResponse();
+        try {
+            SillyTavern.chat[1].is_user = true;
+            SillyTavern.chat[1].mes = add(5);
+            await eventEmit(tavern_events.MESSAGE_EDITED, 1);
+            expect(health(1)).toBe(105);
+            expect(health(2)).toBe(85);
+            expect(SillyTavern.chat[1].mes).not.toContain(PLACEHOLDER);
+        } finally {
+            stop();
+        }
+    });
+
+    test('replays a journaled greeting without applying its old updates twice', async () => {
+        SillyTavern.chat[0].variables![0]._mvu_edit_log = {
+            version: 1,
+            before: {
+                initialized_lorebooks: {},
+                stat_data: { health: 120 },
+                schema: { type: 'object', properties: { health: { type: 'number' } } },
+            },
+        };
+        const stop = initResponse();
+        try {
+            SillyTavern.chat[0].mes = add(-5);
+            await eventEmit(tavern_events.MESSAGE_EDITED, 0);
+            expect(health(0)).toBe(115);
+            expect(health(1)).toBe(80);
+        } finally {
+            stop();
+        }
+    });
+
+    test('old chats replay from the preceding snapshot without a journal', async () => {
+        await prepare();
+        delete SillyTavern.chat[1].variables![0]._mvu_edit_log;
+        const stop = initResponse();
+        try {
+            SillyTavern.chat[1].mes = add(-1);
+            await eventEmit(tavern_events.MESSAGE_EDITED, 1);
+            expect(health(2)).toBe(79);
+        } finally {
+            stop();
+        }
+    });
+
+    test('only writes the selected swipe and preserves unrelated message variables', async () => {
+        await prepare();
+        const message = SillyTavern.chat[1];
+        const inactive = klona(message.variables![0]);
+        message.variables![1] = { custom: 'keep' };
+        message.swipe_id = 1;
+        const stop = initResponse();
+        try {
+            message.mes = add(-2);
+            await eventEmit(tavern_events.MESSAGE_EDITED, 1);
+            expect(health(1)).toBe(98);
+            expect(health(2)).toBe(78);
+            expect(message.variables![0]).toEqual(inactive);
+            expect(message.variables![1].custom).toBe('keep');
+        } finally {
+            stop();
+        }
+    });
+
+    test('queued edits stop on unload', async () => {
+        await prepare();
+        const stop = initResponse();
+        SillyTavern.chat[1].mes = add(-5);
+        const pending = eventEmit(tavern_events.MESSAGE_EDITED, 1);
+        stop();
+        await pending;
+        expect(health(2)).toBe(70);
+    });
+
+    test('refreshes chat variables from the last replayed floor without copying the journal', async () => {
+        await prepare();
+        Object.assign(SillyTavern, { chatMetadata: { variables: { custom: 'keep' } } });
+        useDataStore().settings.兼容性.更新到聊天变量 = true;
+        const stop = initResponse();
+        try {
+            SillyTavern.chat[1].mes = add(-5);
+            await eventEmit(tavern_events.MESSAGE_EDITED, 1);
+            expect(SillyTavern.chatMetadata.variables.stat_data.health).toBe(75);
+            expect(SillyTavern.chatMetadata.variables.custom).toBe('keep');
+            expect(SillyTavern.chatMetadata.variables._mvu_edit_log).toBeUndefined();
+        } finally {
+            stop();
+        }
+    });
+
+    test('missing greeting journal warns instead of using the already-updated state', async () => {
+        const stop = initResponse();
+        try {
+            SillyTavern.chat[0].mes = add(-5);
+            await eventEmit(tavern_events.MESSAGE_EDITED, 0);
+            expect(health(0)).toBe(100);
+            expect(toastr.warning).toHaveBeenCalled();
+        } finally {
+            stop();
+        }
+    });
+
+    test('switching chats during an awaited listener does not write stale variables', async () => {
+        await prepare();
+        const stop = initResponse();
+        try {
+            eventOn(variable_events.VARIABLE_UPDATE_ENDED, () => {
+                jest.mocked(SillyTavern.getCurrentChatId).mockReturnValue('other-chat');
+            });
+            SillyTavern.chat[1].mes = add(-5);
+            await eventEmit(tavern_events.MESSAGE_EDITED, 1);
+            expect(health(1)).toBe(90);
+            expect(health(2)).toBe(70);
+        } finally {
+            stop();
+        }
+    });
+
+    test('serializes overlapping edits without double application', async () => {
+        await prepare();
+        const stop = initResponse();
+        try {
+            SillyTavern.chat[1].mes = add(-5);
+            const first = eventEmit(tavern_events.MESSAGE_EDITED, 1);
+            SillyTavern.chat[2].mes = add(-3);
+            const second = eventEmit(tavern_events.MESSAGE_EDITED, 2);
+            await Promise.all([first, second]);
+            expect(health(1)).toBe(95);
+            expect(health(2)).toBe(92);
+        } finally {
+            stop();
+        }
+    });
+
+    test('replays a missing snapshot between the predecessor and edited floor', async () => {
+        await prepare();
+        SillyTavern.chat[1].variables![0] = {};
+        const stop = initResponse();
+        try {
+            SillyTavern.chat[2].mes = add(-5);
+            await eventEmit(tavern_events.MESSAGE_EDITED, 2);
+            expect(health(1)).toBe(90);
+            expect(health(2)).toBe(85);
+        } finally {
+            stop();
+        }
+    });
+
+    test('greeting init blocks are re-read and removal restores the original baseline', async () => {
+        const baseline = klona(SillyTavern.chat[0].variables![0]);
+        SillyTavern.chat[0].variables![0]._mvu_edit_log = { version: 1, before: baseline };
+        const stop = initResponse();
+        try {
+            SillyTavern.chat[0].mes =
+                '<initvar>{"health": 150, "$meta": {"strictSet": true}}</initvar>' + add(-5);
+            await eventEmit(tavern_events.MESSAGE_EDITED, 0);
+            expect(health(0)).toBe(145);
+            expect(SillyTavern.chat[0].variables![0].schema.strictSet).toBe(true);
+            SillyTavern.chat[0].mes = add(-2);
+            await eventEmit(tavern_events.MESSAGE_EDITED, 0);
+            expect(health(0)).toBe(98);
+        } finally {
+            stop();
+        }
+    });
+
+    test('editing a patch rolls back array replacements before replaying dependent updates', async () => {
+        SillyTavern.chat[0].variables![0].stat_data.items = [1, 2];
+        SillyTavern.chat[0].variables![0].schema.properties.items = {
+            type: 'array',
+            elementType: { type: 'number' },
+            extensible: true,
+        };
+        const patch = (items: number[]) =>
+            `<UpdateVariable><JSONPatch>${JSON.stringify([{ op: 'replace', path: '/items', value: items }])}</JSONPatch></UpdateVariable>`;
+        SillyTavern.chat[1].mes = patch([3, 4]);
+        SillyTavern.chat.push(
+            makeMessage('<UpdateVariable>_.assign("items", 5);</UpdateVariable>')
+        );
+        await handleVariablesInMessage(1);
+        await handleVariablesInMessage(2);
+        const stop = initResponse();
+        try {
+            SillyTavern.chat[1].mes = patch([9]);
+            await eventEmit(tavern_events.MESSAGE_EDITED, 1);
+            expect(SillyTavern.chat[1].variables![0].stat_data.items).toEqual([9]);
+            expect(SillyTavern.chat[2].variables![0].stat_data.items).toEqual([9, 5]);
+        } finally {
+            stop();
+        }
+    });
 });
 
 test.each([
